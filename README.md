@@ -238,10 +238,12 @@ locates and copies the EFI System Partition out of a raw GPT disk-image file:
 python3 tools/export_esp.py disk.img --output esp.img
 ```
 
-This is ordinary PC-side image tooling. It validates primary GPT metadata,
-does not overwrite existing files or access a physical disk, and does not check
-whether the exported filesystem is bootable. The output filesystem must
-support hard links. This does not implement PS4 storage or device drivers.
+This is ordinary PC-side image tooling. It validates primary GPT metadata by
+default. Add `--verify-backup` to require both GPT copies to pass their checksums,
+agree, and reserve enough space for each partition table. The tool does not
+overwrite existing files, access a physical disk, or check whether the exported
+filesystem is bootable. The output filesystem must support hard links. This does
+not implement PS4 storage or device drivers.
 
 To read the fallback x64 EFI boot file from the exported FAT32 volume:
 
@@ -250,8 +252,17 @@ python3 -m tools.extract_efi_boot esp.img bootx64.efi
 ```
 
 This copies `EFI/BOOT/BOOTX64.EFI` without mounting the volume, running the
-file, or overwriting an existing destination. Other files and FAT variants
-are not supported by this extractor.
+file, or overwriting an existing destination. The same tool can extract
+`EFI/Microsoft/Boot/BCD`, or report both files' sizes and SHA-256 hashes without
+extracting them:
+
+```sh
+python3 -m tools.extract_efi_boot --bcd esp.img BCD
+python3 -m tools.extract_efi_boot --inspect esp.img
+```
+
+Only FAT32 is supported. A hash identifies the extracted bytes; it does not
+establish authenticity or bootability.
 
 The portable [USB boot keyboard decoder](loader/include/pwl_usb_boot_keyboard.h)
 converts standard eight-byte HID reports into UEFI scan codes/characters using
@@ -262,6 +273,29 @@ cc -std=c11 -Wall -Wextra -Wpedantic -Werror -Iloader/include \
   loader/src/usb_boot_keyboard.c tests/test_usb_boot_keyboard.c -o /tmp/test-usb-boot-keyboard
 /tmp/test-usb-boot-keyboard
 ```
+
+### Portable components verified on a host
+
+- The [UEFI device path parser](loader/include/pwl_uefi_device_path.h) walks
+  bounded input buffers and validates file path nodes and multiple instances.
+- The [framebuffer helper](loader/include/pwl_framebuffer.h) draws pixels and
+  rectangles in caller-supplied RGBA/BGRA buffers. It does not initialize the
+  PS4 GPU or provide a Windows graphics driver.
+- The [ACPI](tools/check_acpi_tables.py) and [SMBIOS](tools/check_smbios.py)
+  tools validate supplied fixture files. They do not discover or publish live
+  console tables.
+- The USB keyboard decoder also handles the keypad `/`, `*`, `-`, and `+` keys.
+- The [host test runner](tools/check_portable_host.py) runs the portable PE,
+  HID, GPT, and FAT32 checks by default. To run the additional suites:
+
+  ```sh
+  python3 tools/check_portable_host.py --suite device-path --suite framebuffer --suite acpi --suite smbios
+  ```
+
+The portable C suites and targeted Python tests passed on a host using synthetic
+fixtures, including an end-to-end GPT-to-FAT32 image check. No new PS4 hardware
+test was performed. The four native milestones above remain open; these changes
+are not a Windows installer or driver set for the PS4.
 
 For the longer architecture plan, see [Boot Flow](docs/BOOT_FLOW.md). Historical
 payloads live in [`payload/`](payload/); the CI stage selector determines the
