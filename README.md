@@ -7,7 +7,8 @@
 PS4 Slim CUH-2208B · Baikal · AMD Jaguar x86-64
 
 ![Build](https://github.com/hertebeznat-cell/ps4-windows-loader/actions/workflows/ci.yml/badge.svg)
-![Latest source](https://img.shields.io/badge/latest_source-Stage_4.8-6e56cf)
+![Console preflight](https://img.shields.io/badge/console_preflight-Stage_4.8-6e56cf)
+![Host tooling](https://img.shields.io/badge/host_tooling-updated-287d55)
 ![Hardware result](https://img.shields.io/badge/latest_hardware-one_page_memory_passed-287d55)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
@@ -22,6 +23,16 @@ PS4 Slim CUH-2208B · Baikal · AMD Jaguar x86-64
 > The current build is a limited preflight: it maps `bootmgfw.efi` and returns
 > without calling Microsoft's entry point. The second fault's bytes are already
 > present in the collected trace; no additional console run is needed.
+
+## Recent portable progress
+
+The [portable integration](https://github.com/hertebeznat-cell/PS4-Windows-Loader/commit/6adf20ba6da5ffe09bfcc7c7c82abc76eb8c6f08)
+adds GPT backup verification, FAT32 extraction and inspection of Windows boot
+files, UEFI Device Path validation, ACPI/SMBIOS fixture checks, a framebuffer
+helper, and improved USB keypad decoding. See [Portable components verified on
+a host](#portable-components-verified-on-a-host) for the scope and test commands.
+These changes were verified on a host, not on a PS4. The console preflight
+stage is unchanged; Windows Setup has not booted on the console.
 
 ## Latest hardware progress · 30 September 2026
 
