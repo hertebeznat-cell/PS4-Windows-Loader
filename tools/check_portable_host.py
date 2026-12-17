@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Run portable host tests without a console SDK or hardware.
 
-Default: PE, HID, GPT and FAT32. On a checkout containing the portable
-UEFI Device Path parser and its tests, add that suite explicitly:
-    python3 tools/check_portable_host.py --suite device-path
+Default: PE, HID, GPT and FAT32. Device Path, framebuffer, ACPI and
+SMBIOS are opt-in and require their matching portable sources and tests.
+Example: python3 tools/check_portable_host.py --suite acpi --suite smbios
 Repeat --suite to select multiple suites. Use --sanitize for C checks.
 Works on a POSIX host with Python 3 and a GCC/Clang-compatible compiler.
 Only explicitly listed sources are staged. No SDK, firmware, physical disk,
@@ -28,12 +28,16 @@ C_SUITES = {
     "device-path": ("loader/src/pwl_uefi_device_path.c",
                     "tests/test_uefi_device_path.c",
                     "loader/include/pwl_uefi_device_path.h"),
+    "framebuffer": ("loader/src/pwl_framebuffer.c", "tests/test_pwl_framebuffer.c",
+                    "loader/include/pwl_framebuffer.h", "loader/include/pwl.h"),
 }
 PY_SUITES = {
     # Entries list the test first, then its Python dependencies.
     "gpt": ("tests/test_export_esp.py", "tools/export_esp.py"),
     "fat32": ("tests/test_extract_efi_boot.py", "tools/extract_efi_boot.py",
               "tools/export_esp.py"),
+    "acpi": ("tests/test_check_acpi_tables.py", "tools/check_acpi_tables.py"),
+    "smbios": ("tests/test_check_smbios.py", "tools/check_smbios.py"),
 }
 DEFAULT_SUITES = ("pe", "hid", "gpt", "fat32")
 
