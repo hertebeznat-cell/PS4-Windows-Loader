@@ -29,9 +29,30 @@ def disk(sector=512, partitions=REGULAR_ENTRIES):
     return image
 
 
+def backup_offsets(sector):
+    return sector * 127, sector * 127 - 16384
+
+
+def refresh_header_crc(image, offset):
+    struct.pack_into("<I", image, offset + 16, 0)
+    struct.pack_into("<I", image, offset + 16, zlib.crc32(image[offset:offset + 92]))
+
+
+def disk_with_backup(sector=512):
+    image = disk(sector)
+    header_offset, table_offset = backup_offsets(sector)
+    image[header_offset:header_offset + sector] = image[sector:2 * sector]
+    image[table_offset:table_offset + 16384] = image[2 * sector:2 * sector + 16384]
+    struct.pack_into("<QQ", image, header_offset + 24, 127, 1)
+    struct.pack_into("<Q", image, header_offset + 72, table_offset // sector)
+    refresh_header_crc(image, header_offset)
+    return image
+
+
 class EspTests(unittest.TestCase):
-    def locate(self, image, sector=512, index=None):
-        return export_esp.locate_esp(io.BytesIO(image), len(image), sector, index)
+    def locate(self, image, sector=512, index=None, *, verify_backup=False):
+        return export_esp.locate_esp(io.BytesIO(image), len(image), sector, index,
+                                     verify_backup=verify_backup)
 
     def test_both_sector_sizes(self):
         for sector in (512, 4096):
@@ -80,6 +101,106 @@ class EspTests(unittest.TestCase):
             output.write_bytes(b"keep")
             self.assertEqual(export_esp.main(args), 1)
             self.assertEqual(output.read_bytes(), b"keep")
+
+    def test_matching_backup_both_sector_sizes(self):
+        for sector in (512, 4096):
+            with self.subTest(sector=sector):
+                image = disk_with_backup(sector)
+                self.assertEqual(self.locate(image, sector, verify_backup=True),
+                                 (1, 40 * sector, 4 * sector))
+
+    def test_backup_is_optional(self):
+        image = disk()
+        self.assertEqual(self.locate(image), (1, 40 * 512, 4 * 512))
+        with self.assertRaisesRegex(ValueError, "backup GPT header"):
+            self.locate(image, verify_backup=True)
+
+    def test_rejects_backup_header_and_entry_table_crc_errors(self):
+        header, table = backup_offsets(512)
+        for offset, error in ((header + 56, "header CRC"), (table + 56, "entry table CRC")):
+            with self.subTest(error=error):
+                image = disk_with_backup()
+                image[offset] ^= 1
+                with self.assertRaisesRegex(ValueError, f"backup GPT {error}"):
+                    self.locate(image, verify_backup=True)
+
+    def test_rejects_wrong_backup_header_locations(self):
+        header, _ = backup_offsets(512)
+        for field in (24, 32):
+            with self.subTest(field=field):
+                image = disk_with_backup()
+                struct.pack_into("<Q", image, header + field, 2)
+                refresh_header_crc(image, header)
+                with self.assertRaisesRegex(ValueError, "backup GPT header LBA"):
+                    self.locate(image, verify_backup=True)
+
+    def test_rejects_backup_table_outside_metadata_space(self):
+        header, _ = backup_offsets(512)
+        for table_lba in (2, 94, 96):  # Primary area, usable area, backup header.
+            with self.subTest(table_lba=table_lba):
+                image = disk_with_backup()
+                struct.pack_into("<Q", image, header + 72, table_lba)
+                refresh_header_crc(image, header)
+                with self.assertRaisesRegex(ValueError, "backup GPT entry table overlaps"):
+                    self.locate(image, verify_backup=True)
+
+    def test_rejects_backup_table_that_exceeds_size_limit(self):
+        header, _ = backup_offsets(512)
+        image = disk_with_backup()
+        struct.pack_into("<I", image, header + 80, 2**32 - 1)
+        refresh_header_crc(image, header)
+        with self.assertRaisesRegex(ValueError, "backup GPT entry table size"):
+            self.locate(image, verify_backup=True)
+
+    def test_rejects_header_disagreement_with_good_crcs(self):
+        header, table = backup_offsets(512)
+        for field, value, fmt in ((40, 35, "<Q"), (48, 93, "<Q"),
+                                  (56, b"\x98" * 16, "<16s")):
+            with self.subTest(field=field):
+                image = disk_with_backup()
+                struct.pack_into(fmt, image, header + field, value)
+                refresh_header_crc(image, header)
+                with self.assertRaisesRegex(ValueError, "headers disagree"):
+                    self.locate(image, verify_backup=True)
+
+        image = disk_with_backup()
+        struct.pack_into("<II", image, header + 80, 64, 256)
+        self.assertEqual(zlib.crc32(image[table:table + 16384]),
+                         struct.unpack_from("<I", image, header + 88)[0])
+        refresh_header_crc(image, header)
+        with self.assertRaisesRegex(ValueError, "headers disagree"):
+            self.locate(image, verify_backup=True)
+
+    def test_cli_rejects_valid_but_different_backup_before_writing(self):
+        image = disk_with_backup()
+        header, table = backup_offsets(512)
+        struct.pack_into("<Q", image, table + 40, 44)  # Backup ESP ends one sector later.
+        struct.pack_into("<I", image, header + 88, zlib.crc32(image[table:table + 16384]))
+        refresh_header_crc(image, header)
+        with self.assertRaisesRegex(ValueError, "entry tables disagree"):
+            self.locate(image, verify_backup=True)
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "disk.img"
+            output = Path(folder) / "esp.img"
+            source.write_bytes(image)
+            args = [str(source), "--output", str(output)]
+            self.assertEqual(export_esp.main([*args, "--verify-backup"]), 1)
+            self.assertEqual(list(Path(folder).iterdir()), [source])
+            self.assertEqual(source.read_bytes(), image)
+            # Strict checking is opt-in; the original command still works.
+            self.assertEqual(export_esp.main(args), 0)
+            self.assertEqual(output.read_bytes(), image[40 * 512:44 * 512])
+
+    def test_cli_exports_with_matching_backup_and_preserves_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "disk.img"
+            output = Path(folder) / "esp.img"
+            image = disk_with_backup()
+            source.write_bytes(image)
+            args = [str(source), "--verify-backup", "--output", str(output)]
+            self.assertEqual(export_esp.main(args), 0)
+            self.assertEqual(output.read_bytes(), image[40 * 512:44 * 512])
+            self.assertEqual(source.read_bytes(), image)
 
     def test_short_export_leaves_no_output(self):
         with tempfile.TemporaryDirectory() as folder:
