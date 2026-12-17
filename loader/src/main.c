@@ -40,7 +40,8 @@ pwl_status_t pwl_platform_probe(pwl_platform_info_t *info) {
     return PWL_ERR_UNSUPPORTED;
 }
 
-pwl_status_t pwl_pe_inspect(const void *data, size_t size, pwl_pe_image_t *image) {
+static pwl_status_t inspect_pe(const void *data, size_t size,
+                               pwl_pe_image_t *image, int require_efi_app) {
     const uint8_t *bytes = (const uint8_t *)data;
     uint32_t pe_offset;
     const uint8_t *coff;
@@ -65,7 +66,8 @@ pwl_status_t pwl_pe_inspect(const void *data, size_t size, pwl_pe_image_t *image
     }
 
     pe_offset = read_u32_le(bytes + 0x3c);
-    if ((size_t)pe_offset > size || size - (size_t)pe_offset < 24) {
+    if ((require_efi_app && pe_offset < 0x40U) ||
+        (size_t)pe_offset > size || size - (size_t)pe_offset < 24U) {
         return PWL_ERR_BAD_IMAGE;
     }
 
@@ -84,7 +86,7 @@ pwl_status_t pwl_pe_inspect(const void *data, size_t size, pwl_pe_image_t *image
     }
 
     if (optional_size < 0x70U ||
-        (size_t)optional_size > size - (size_t)(coff - bytes) - 24U) {
+        (size_t)optional_size > size - (size_t)pe_offset - 24U) {
         return PWL_ERR_BAD_IMAGE;
     }
 
@@ -94,6 +96,12 @@ pwl_status_t pwl_pe_inspect(const void *data, size_t size, pwl_pe_image_t *image
     /* PE32+ */
     if (magic != 0x20bU) {
         return PWL_ERR_UNSUPPORTED;
+    }
+
+    /* Each declared data directory occupies two 32-bit fields. */
+    if (require_efi_app && read_u32_le(optional + 0x6c) >
+        ((size_t)optional_size - 0x70U) / 8U) {
+        return PWL_ERR_BAD_IMAGE;
     }
 
     image->entry_rva = read_u32_le(optional + 0x10);
@@ -119,15 +127,23 @@ pwl_status_t pwl_pe_inspect(const void *data, size_t size, pwl_pe_image_t *image
         uint32_t mapped_size = virtual_size > raw_size ? virtual_size : raw_size;
         if (virtual_address > image->image_size ||
             mapped_size > image->image_size - virtual_address ||
-            (raw_size != 0 && (raw_offset > size || raw_size > size - raw_offset)))
+            (raw_size != 0 && (raw_offset > size || raw_size > size - raw_offset ||
+                               (require_efi_app && raw_offset < header_size))))
             goto bad_image;
         if (image->entry_rva >= virtual_address &&
             image->entry_rva - virtual_address < mapped_size &&
+            (!require_efi_app || image->entry_rva - virtual_address < raw_size) &&
             (read_u32_le(section + 36) & UINT32_C(0x20000000)) != 0)
             executable_entry = 1;
     }
     if (!executable_entry)
         goto bad_image;
+
+    /* IMAGE_SUBSYSTEM_EFI_APPLICATION, not an EFI driver or a Windows EXE. */
+    if (require_efi_app && read_u16_le(optional + 0x44) != 10U) {
+        memset(image, 0, sizeof(*image));
+        return PWL_ERR_UNSUPPORTED;
+    }
 
     image->file_data = data;
     image->file_size = size;
@@ -137,6 +153,15 @@ pwl_status_t pwl_pe_inspect(const void *data, size_t size, pwl_pe_image_t *image
 bad_image:
     memset(image, 0, sizeof(*image));
     return PWL_ERR_BAD_IMAGE;
+}
+
+pwl_status_t pwl_pe_inspect(const void *data, size_t size, pwl_pe_image_t *image) {
+    return inspect_pe(data, size, image, 0);
+}
+
+pwl_status_t pwl_pe_inspect_efi_application(const void *data, size_t size,
+                                            pwl_pe_image_t *image) {
+    return inspect_pe(data, size, image, 1);
 }
 
 pwl_status_t pwl_boot_windows(void) {

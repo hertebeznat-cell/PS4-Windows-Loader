@@ -50,6 +50,10 @@ typedef struct pwl_pe_image {
 
 pwl_status_t pwl_platform_probe(pwl_platform_info_t *info);
 pwl_status_t pwl_pe_inspect(const void *data, size_t size, pwl_pe_image_t *image);
+/* Read-only check of AMD64 PE32+ EFI applications. Does not verify signatures,
+ * map or run code, or establish that the image can boot. */
+pwl_status_t pwl_pe_inspect_efi_application(const void *data, size_t size,
+                                            pwl_pe_image_t *image);
 pwl_status_t pwl_boot_windows(void);
 
 #ifdef __cplusplus

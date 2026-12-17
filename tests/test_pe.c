@@ -69,6 +69,40 @@ int main(void)
     assert(pwl_pe_inspect(file, sizeof(file), &image) == PWL_ERR_BAD_IMAGE);
     put32(file + optional + 0x10, 0x1000);
     assert(pwl_pe_inspect(file, sizeof(file), &image) == PWL_OK);
-    puts("portable PE header checks passed");
+    put16(file + optional + 0x44, 10); /* EFI application. */
+    assert(pwl_pe_inspect_efi_application(file, sizeof(file), &image) == PWL_OK);
+    assert(image.file_data == file && image.entry_rva == 0x1000);
+
+    put16(file + optional + 0x44, 11); /* EFI boot-service driver. */
+    assert(pwl_pe_inspect(file, sizeof(file), &image) == PWL_OK);
+    assert(pwl_pe_inspect_efi_application(file, sizeof(file), &image) == PWL_ERR_UNSUPPORTED);
+    assert(image.file_data == NULL && image.image_size == 0);
+    put16(file + optional + 0x44, 3); /* Windows console application. */
+    assert(pwl_pe_inspect_efi_application(file, sizeof(file), &image) == PWL_ERR_UNSUPPORTED);
+    put16(file + optional + 0x44, 10);
+
+    assert(pwl_pe_inspect_efi_application(file, optional + 0x6f, &image) == PWL_ERR_BAD_IMAGE);
+    put32(file + optional + 0x6c, 1); /* Count exceeds optional header. */
+    assert(pwl_pe_inspect(file, sizeof(file), &image) == PWL_OK);
+    assert(pwl_pe_inspect_efi_application(file, sizeof(file), &image) == PWL_ERR_BAD_IMAGE);
+    put32(file + optional + 0x6c, 0);
+
+    put32(file + section + 20, 0x1ff); /* Section points into headers. */
+    assert(pwl_pe_inspect_efi_application(file, sizeof(file), &image) == PWL_ERR_BAD_IMAGE);
+    put32(file + section + 20, 0x200);
+    put32(file + section + 8, 0x201); /* One zero-filled byte follows raw data. */
+    put32(file + optional + 0x10, 0x11ff);
+    assert(pwl_pe_inspect_efi_application(file, sizeof(file), &image) == PWL_OK);
+    put32(file + optional + 0x10, 0x1200);
+    assert(pwl_pe_inspect(file, sizeof(file), &image) == PWL_OK);
+    assert(pwl_pe_inspect_efi_application(file, sizeof(file), &image) == PWL_ERR_BAD_IMAGE);
+    put32(file + optional + 0x10, 0x1000);
+
+    memmove(file + section + 8, file + section, 40);
+    memset(file + section, 0, 8);
+    put16(file + pe + 20, 0x78); /* A directory slot fits in the header. */
+    put32(file + optional + 0x6c, 1);
+    assert(pwl_pe_inspect_efi_application(file, sizeof(file), &image) == PWL_OK);
+    puts("portable PE and EFI application checks passed");
     return 0;
 }
