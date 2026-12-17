@@ -34,7 +34,10 @@ a host](#portable-components-verified-on-a-host) for the scope and test commands
 These changes were verified on a host, not on a PS4. The console preflight
 stage is unchanged; Windows Setup has not booted on the console.
 
-## Latest hardware progress · 30 September 2026
+## Recorded PS4 hardware results · through 1 October 2026
+
+These are historical console observations. Recent portable changes were validated
+on a host only and do not add new hardware results.
 
 | Check | Result |
 | :-- | :-- |
@@ -42,7 +45,7 @@ stage is unchanged; Windows Setup has not booted on the console.
 | One 16 KiB allocation | Passed on PS4: physical continuity, zeroing and readback |
 | Original KVA release | `kmem_free` returned; independent reclamation not proven |
 | Resident workspace and EFI tables | Passed on PS4: 224 KiB, copies, tables and release |
-| Resident callback execution | Nine checks passed on PS4 in process context; separate stack pending |
+| Resident callback execution | Nine process-context checks passed, including a separate-stack follow-up; a later returning test passed all 30 callback checks. These tests did not enter Microsoft code. See [separate-stack result](docs/RESIDENT_STACK.md) and [All30 result](docs/EFI_ALL30.md). |
 | CPU handoff and Windows kernel | Not reached |
 
 The completed [Memory-Probe](docs/MEMORY_PROBE.md) returned
@@ -67,7 +70,7 @@ It does not use Linux, QEMU, or a virtual machine for the Windows boot path.
 | Milestone | Result |
 | :-- | :-- |
 | PS4 payload, USB file access, PE32+ mapping and relocations | Verified on hardware |
-| EFI tables, Boot/Runtime Services, filesystem and BCD bridge | Self-tests passed on hardware |
+| EFI tables, selected boot callbacks, filesystem and BCD bridge | Historical checks passed for the tested pieces. Full Runtime Services and `ExitBootServices` remain incomplete. |
 | Enter Microsoft's `bootmgfw.efi` | Verified on hardware |
 | Return LoadedImage and DevicePath to Boot Manager | Verified in hardware traces |
 | Allocate a page at the requested `0x00102000` | Succeeded in an earlier Stage 4.8 entry trace |
