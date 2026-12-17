@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Extract EFI/BOOT/BOOTX64.EFI from an offline FAT32 partition image."""
+"""Inspect or extract Windows boot files from an offline FAT32 image."""
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import struct
 import sys
@@ -13,6 +15,12 @@ FAT_END = 0x0FFFFFF8
 FAT_MAX_CLUSTER = 0x0FFFFFEF
 DIR_SCAN_BYTES = 4 * 1024 * 1024
 MAX_BOOT_BYTES = 64 * 1024 * 1024
+FALLBACK_PATH = "EFI/BOOT/BOOTX64.EFI"
+BCD_PATH = "EFI/Microsoft/Boot/BCD"
+
+
+class MissingFatEntry(ValueError):
+    """The selected path does not exist on this FAT32 volume."""
 
 
 def u16(data, offset):
@@ -23,8 +31,26 @@ def u32(data, offset):
     return struct.unpack_from("<I", data, offset)[0]
 
 
+def matching_long_name(slot, short_entry, name):
+    """Match one VFAT long-name slot: Microsoft fits in one 13-unit record."""
+    if (slot is None or slot[0] != 0x41 or slot[11:13] != b"\x0f\x00"
+            or slot[26:28] != b"\x00\x00"):
+        return False
+    checksum = 0
+    for byte in short_entry[:11]:
+        checksum = (((checksum >> 1) | ((checksum & 1) << 7)) + byte) & 0xFF
+    if checksum != slot[13]:
+        return False
+    units = struct.unpack("<13H", slot[1:11] + slot[14:26] + slot[28:32])
+    n = len(name)
+    # This lookup only handles short ASCII long names, not arbitrary VFAT paths.
+    return (units[n:] == (0,) + (0xFFFF,) * (12 - n)
+            and all(unit < 128 for unit in units[:n])
+            and bytes(units[:n]).upper() == name)
+
+
 class Fat32:
-    """Bounded read-only reader for the standard x64 fallback EFI pathname."""
+    """Bounded read-only reader for two fixed boot-media paths."""
 
     def __init__(self, image, image_size):
         self.image = image
@@ -72,8 +98,9 @@ class Fat32:
         return read_exact(self.image, self.data + (cluster - 2) * self.cluster_size,
                           self.cluster_size)
 
-    def entry(self, directory, name, require_directory):
+    def entry(self, directory, name, require_directory, *, long_name=False):
         result = None
+        previous_lfn = None
         for index, cluster in enumerate(self.clusters(directory)):
             if (index + 1) * self.cluster_size > DIR_SCAN_BYTES:
                 raise ValueError("FAT directory exceeds the scan limit")
@@ -85,7 +112,13 @@ class Fat32:
                     end = True
                     break
                 attr = entry[11]
-                if entry[0] == 0xE5 or attr & 0x08 or entry[:11].upper() != name:
+                if attr == 0x0F:
+                    previous_lfn = entry
+                    continue
+                matches = (matching_long_name(previous_lfn, entry, name) if long_name
+                           else entry[:11].upper() == name)
+                previous_lfn = None
+                if entry[0] == 0xE5 or attr & 0x08 or not matches:
                     continue
                 if result is not None or bool(attr & 0x10) != require_directory:
                     raise ValueError(f"ambiguous or invalid FAT entry {name.decode('ascii').strip()}")
@@ -94,16 +127,24 @@ class Fat32:
             if end:
                 break
         if result is None:
-            raise ValueError(f"missing FAT entry {name.decode('ascii').strip()}")
+            raise MissingFatEntry(f"missing FAT entry {name.decode('ascii').strip()}")
         return result
 
-    def fallback_file(self):
+    def boot_file(self, *, bcd=False):
         efi, _ = self.entry(self.root, b"EFI        ", True)
-        boot, _ = self.entry(efi, b"BOOT       ", True)
-        first, length = self.entry(boot, b"BOOTX64 EFI", False)
+        if bcd:
+            vendor, _ = self.entry(efi, b"MICROSOFT", True, long_name=True)
+            boot, _ = self.entry(vendor, b"BOOT       ", True)
+            first, length = self.entry(boot, b"BCD        ", False)
+        else:
+            boot, _ = self.entry(efi, b"BOOT       ", True)
+            first, length = self.entry(boot, b"BOOTX64 EFI", False)
         if not 0 < length <= MAX_BOOT_BYTES:
-            raise ValueError("invalid or oversized EFI boot file")
+            raise ValueError("invalid or oversized boot-media file")
         return first, length
+
+    def fallback_file(self):
+        return self.boot_file()
 
     def file_chunks(self, first, length):
         remaining = length
@@ -116,17 +157,51 @@ class Fat32:
             raise ValueError("FAT chain ended before file size")
 
 
+def inspect_boot_files(filesystem):
+    """Report readability and SHA-256; do not authenticate or execute files."""
+    files = {}
+    for path, bcd in ((FALLBACK_PATH, False), (BCD_PATH, True)):
+        try:
+            first, length = filesystem.boot_file(bcd=bcd)
+            digest = hashlib.sha256()
+            for chunk in filesystem.file_chunks(first, length):
+                digest.update(chunk)
+            files[path] = {"status": "readable", "size_bytes": length,
+                           "sha256": digest.hexdigest()}
+        except MissingFatEntry as error:
+            files[path] = {"status": "missing", "detail": str(error)}
+        except ValueError as error:
+            files[path] = {"status": "invalid", "detail": str(error)}
+    return files
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("volume", type=Path, help="ordinary FAT32 image (e.g. esp.img)")
-    parser.add_argument("output", type=Path, help="new file on a filesystem that supports hard links")
+    parser.add_argument("output", type=Path, nargs="?",
+                        help="new file on a filesystem that supports hard links (extraction only)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--bcd", action="store_true",
+                      help=f"copy {BCD_PATH} instead of {FALLBACK_PATH}")
+    mode.add_argument("--inspect", action="store_true",
+                      help="report both files' readability, sizes and SHA-256 as JSON; "
+                           "exit 1 if either file is missing or invalid; does not authenticate files")
     args = parser.parse_args(argv)
+    if args.inspect and args.output is not None:
+        parser.error("--inspect does not take an output path")
+    if not args.inspect and args.output is None:
+        parser.error("extraction requires an output path")
     try:
         with open_image(args.volume) as (image, size):
             filesystem = Fat32(image, size)
-            first, length = filesystem.fallback_file()
+            if args.inspect:
+                report = inspect_boot_files(filesystem)
+                print(json.dumps({"files": report}, indent=2))
+                return int(any(item["status"] != "readable" for item in report.values()))
+            first, length = filesystem.boot_file(bcd=args.bcd)
             publish_chunks(filesystem.file_chunks(first, length), args.output)
-        print(f"Extracted EFI/BOOT/BOOTX64.EFI ({length} bytes)")
+        source = BCD_PATH if args.bcd else FALLBACK_PATH
+        print(f"Extracted {source} ({length} bytes)")
         return 0
     except (OSError, ValueError) as error:
         print(f"{parser.prog}: {error}", file=sys.stderr)
