@@ -21,19 +21,31 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /loader/include/pwl.h
+            /loader/include/pwl_efi_tables.h
+            /loader/include/pwl_files.h
+            /loader/include/pwl_firmware.h
             /loader/include/pwl_framebuffer.h
+            /loader/include/pwl_graphics.h
+            /loader/include/pwl_handoff.h
+            /loader/include/pwl_pe_loader.h
+            /loader/include/pwl_resident.h
+            /loader/include/pwl_time.h
             /loader/include/pwl_uefi_device_path.h
             /loader/include/pwl_usb_boot_keyboard.h
             /loader/include/pwl_usb_boot_mouse.h
+            /loader/src/console_font.h
             /loader/src/main.c
             /loader/src/pwl_framebuffer.c
             /loader/src/pwl_uefi_device_path.c
+            /loader/src/resident_graphics.c
             /loader/src/usb_boot_keyboard.c
             /loader/src/usb_boot_mouse.c
             /tests/test_check_acpi_tables.py
             /tests/test_check_smbios.py
             /tests/test_export_esp.py
             /tests/test_extract_efi_boot.py
+            /tests/test_gop_memory_host.c
+            /tests/test_install_partition_gpt_image.py
             /tests/test_pe.c
             /tests/test_pwl_framebuffer.c
             /tests/test_simulate_install_partition.py
@@ -63,7 +75,16 @@ jobs:
             -o "$RUNNER_TEMP/pwl-usb-mouse-test"
           "$RUNNER_TEMP/pwl-usb-mouse-test"
 
-      - name: Test proposed ranges using synthetic maps only
+      - name: Check GOP BLT using host memory only
+        shell: bash
+        run: |
+          # Link only the graphics implementation and its RAM-only harness.
+          cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Iloader/include \
+            loader/src/resident_graphics.c tests/test_gop_memory_host.c \
+            -o "$RUNNER_TEMP/pwl-gop-memory-test"
+          "$RUNNER_TEMP/pwl-gop-memory-test"
+
+      - name: Test proposed ranges on synthetic maps and a sparse GPT fixture
         shell: bash
         run: |
           python3 -I -S -B - <<'PY'
@@ -72,7 +93,11 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, str(Path.cwd()))
-          unittest.main(module=None, argv=["unittest", "tests.test_simulate_install_partition"])
+          unittest.main(module=None, argv=[
+              "unittest",
+              "tests.test_simulate_install_partition",
+              "tests.test_install_partition_gpt_image",
+          ])
           PY
 
       - name: Smoke-test software framebuffer benchmark in host RAM
