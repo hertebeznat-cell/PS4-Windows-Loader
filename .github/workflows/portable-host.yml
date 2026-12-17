@@ -1,0 +1,84 @@
+name: Portable host checks
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out only portable sources and fixtures
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /loader/include/pwl.h
+            /loader/include/pwl_framebuffer.h
+            /loader/include/pwl_uefi_device_path.h
+            /loader/include/pwl_usb_boot_keyboard.h
+            /loader/include/pwl_usb_boot_mouse.h
+            /loader/src/main.c
+            /loader/src/pwl_framebuffer.c
+            /loader/src/pwl_uefi_device_path.c
+            /loader/src/usb_boot_keyboard.c
+            /loader/src/usb_boot_mouse.c
+            /tests/test_check_acpi_tables.py
+            /tests/test_check_smbios.py
+            /tests/test_export_esp.py
+            /tests/test_extract_efi_boot.py
+            /tests/test_pe.c
+            /tests/test_pwl_framebuffer.c
+            /tests/test_simulate_install_partition.py
+            /tests/test_uefi_device_path.c
+            /tests/test_usb_boot_keyboard.c
+            /tests/test_usb_boot_mouse.c
+            /tools/bench_framebuffer.c
+            /tools/check_acpi_tables.py
+            /tools/check_portable_host.py
+            /tools/check_smbios.py
+            /tools/export_esp.py
+            /tools/extract_efi_boot.py
+            /tools/simulate_install_partition.py
+
+      - name: Run portable C and synthetic firmware/image suites
+        shell: bash
+        run: |
+          python3 -I -S -B tools/check_portable_host.py \
+            --suite pe --suite hid --suite device-path --suite framebuffer \
+            --suite gpt --suite fat32 --suite acpi --suite smbios
+
+      - name: Check boot-mouse report decoding in memory
+        shell: bash
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -Iloader/include \
+            loader/src/usb_boot_mouse.c tests/test_usb_boot_mouse.c \
+            -o "$RUNNER_TEMP/pwl-usb-mouse-test"
+          "$RUNNER_TEMP/pwl-usb-mouse-test"
+
+      - name: Test proposed ranges using synthetic maps only
+        shell: bash
+        run: |
+          python3 -I -S -B - <<'PY'
+          import sys
+          import unittest
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path.cwd()))
+          unittest.main(module=None, argv=["unittest", "tests.test_simulate_install_partition"])
+          PY
+
+      - name: Smoke-test software framebuffer benchmark in host RAM
+        shell: bash
+        run: |
+          cc -std=c11 -O3 -Wall -Wextra -Werror -pedantic -Iloader/include \
+            loader/src/pwl_framebuffer.c tools/bench_framebuffer.c \
+            -o "$RUNNER_TEMP/pwl-framebuffer-bench"
+          "$RUNNER_TEMP/pwl-framebuffer-bench" 2
