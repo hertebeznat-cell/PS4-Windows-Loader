@@ -48,6 +48,20 @@ pwl_status_t pwl_framebuffer_fill_rect(const pwl_framebuffer_view_t *framebuffer
 pwl_status_t pwl_framebuffer_put_pixel(const pwl_framebuffer_view_t *framebuffer,
                                       size_t x, size_t y, pwl_rgba8_t color);
 
+/*
+ * Copy pixels between equally sized rectangles, converting RGBA/BGRA byte
+ * order if needed. No padding is copied. Both rectangles must fit entirely
+ * (no clipping); a zero side length is a no-op if both extents still fit.
+ * Views with identical pixels pointers may overlap when their strides match;
+ * views with different pixels pointers must use disjoint storage.
+ * Invalid arguments, bad layouts and short buffers leave pixels unchanged.
+ */
+pwl_status_t pwl_framebuffer_copy_rect(const pwl_framebuffer_view_t *destination,
+                                      size_t dst_x, size_t dst_y,
+                                      const pwl_framebuffer_view_t *source,
+                                      size_t src_x, size_t src_y,
+                                      size_t width, size_t height);
+
 #ifdef __cplusplus
 }
 #endif
