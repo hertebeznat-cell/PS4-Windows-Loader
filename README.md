@@ -231,6 +231,18 @@ on hardware. No emulator is used.
 4. Bring up PS4 platform description, storage, USB input, framebuffer and
    other device support before claiming a usable Windows installation.
 
+For the storage milestone, the standalone [ESP export tool](tools/export_esp.py)
+locates and copies the EFI System Partition out of a raw GPT disk-image file:
+
+```sh
+python3 tools/export_esp.py disk.img --output esp.img
+```
+
+This is ordinary PC-side image tooling. It validates primary GPT metadata,
+does not overwrite existing files or access a physical disk, and does not check
+whether the exported filesystem is bootable. The output filesystem must
+support hard links. This does not implement PS4 storage or device drivers.
+
 For the longer architecture plan, see [Boot Flow](docs/BOOT_FLOW.md). Historical
 payloads live in [`payload/`](payload/); the CI stage selector determines the
 active source rather than the highest stage filename.
