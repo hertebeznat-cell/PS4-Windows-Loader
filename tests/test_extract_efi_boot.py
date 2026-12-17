@@ -1,3 +1,7 @@
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
+from io import StringIO
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -119,6 +123,56 @@ class FatExtractTests(unittest.TestCase):
         add_bcd(self.volume)
         self.assertEqual(extract_efi_boot.main(self.argv), 0)
         self.assertEqual(self.output.read_bytes(), PAYLOAD)
+
+    def inspect(self):
+        with redirect_stdout(StringIO()) as output:
+            result = extract_efi_boot.main(["--inspect", str(self.volume)])
+        return result, json.loads(output.getvalue())["files"]
+
+    def test_inspect_reports_exact_lengths_and_hashes_without_copying(self):
+        write_image(self.volume)
+        add_bcd(self.volume)
+        result, files = self.inspect()
+        self.assertEqual(result, 0)
+        self.assertEqual(files, {
+            "EFI/BOOT/BOOTX64.EFI": {
+                "status": "readable", "size_bytes": len(PAYLOAD),
+                "sha256": hashlib.sha256(PAYLOAD).hexdigest(),
+            },
+            "EFI/Microsoft/Boot/BCD": {
+                "status": "readable", "size_bytes": len(BCD_BYTES),
+                "sha256": hashlib.sha256(BCD_BYTES).hexdigest(),
+            },
+        })
+        self.assertEqual(list(self.volume.parent.iterdir()), [self.volume])
+
+    def test_inspect_reports_absent_bcd_without_hiding_fallback(self):
+        write_image(self.volume)
+        result, files = self.inspect()
+        self.assertEqual(result, 1)
+        self.assertEqual(files["EFI/BOOT/BOOTX64.EFI"]["status"], "readable")
+        self.assertEqual(files["EFI/Microsoft/Boot/BCD"]["status"], "missing")
+
+    def test_inspect_does_not_report_partial_hash_for_invalid_chain(self):
+        write_image(self.volume, chain_tail=5)
+        add_bcd(self.volume)
+        result, files = self.inspect()
+        self.assertEqual(result, 1)
+        broken = files["EFI/BOOT/BOOTX64.EFI"]
+        self.assertEqual(broken["status"], "invalid")
+        self.assertNotIn("sha256", broken)
+        self.assertEqual(files["EFI/Microsoft/Boot/BCD"]["status"], "readable")
+
+    def test_inspection_and_extraction_arguments_are_exclusive(self):
+        write_image(self.volume)
+        for args in (["--inspect", *self.argv],
+                     ["--inspect", "--bcd", str(self.volume)],
+                     [str(self.volume)]):
+            with self.subTest(args=args), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    extract_efi_boot.main(args)
+                self.assertEqual(error.exception.code, 2)
+        self.assertFalse(self.output.exists())
 
     def test_selects_active_fat(self):
         write_image(self.volume, active=True)

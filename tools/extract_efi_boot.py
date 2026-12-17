@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Extract the x64 fallback EFI file or Windows BCD store from an offline FAT32 image."""
+"""Inspect or extract Windows boot files from an offline FAT32 image."""
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import struct
 import sys
@@ -13,6 +15,12 @@ FAT_END = 0x0FFFFFF8
 FAT_MAX_CLUSTER = 0x0FFFFFEF
 DIR_SCAN_BYTES = 4 * 1024 * 1024
 MAX_BOOT_BYTES = 64 * 1024 * 1024
+FALLBACK_PATH = "EFI/BOOT/BOOTX64.EFI"
+BCD_PATH = "EFI/Microsoft/Boot/BCD"
+
+
+class MissingFatEntry(ValueError):
+    """The selected path does not exist on this FAT32 volume."""
 
 
 def u16(data, offset):
@@ -119,7 +127,7 @@ class Fat32:
             if end:
                 break
         if result is None:
-            raise ValueError(f"missing FAT entry {name.decode('ascii').strip()}")
+            raise MissingFatEntry(f"missing FAT entry {name.decode('ascii').strip()}")
         return result
 
     def boot_file(self, *, bcd=False):
@@ -149,19 +157,50 @@ class Fat32:
             raise ValueError("FAT chain ended before file size")
 
 
+def inspect_boot_files(filesystem):
+    """Report readability and SHA-256; do not authenticate or execute files."""
+    files = {}
+    for path, bcd in ((FALLBACK_PATH, False), (BCD_PATH, True)):
+        try:
+            first, length = filesystem.boot_file(bcd=bcd)
+            digest = hashlib.sha256()
+            for chunk in filesystem.file_chunks(first, length):
+                digest.update(chunk)
+            files[path] = {"status": "readable", "size_bytes": length,
+                           "sha256": digest.hexdigest()}
+        except MissingFatEntry as error:
+            files[path] = {"status": "missing", "detail": str(error)}
+        except ValueError as error:
+            files[path] = {"status": "invalid", "detail": str(error)}
+    return files
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("volume", type=Path, help="ordinary FAT32 image (e.g. esp.img)")
-    parser.add_argument("output", type=Path, help="new file on a filesystem that supports hard links")
-    parser.add_argument("--bcd", action="store_true",
-                        help="copy EFI/Microsoft/Boot/BCD instead of EFI/BOOT/BOOTX64.EFI")
+    parser.add_argument("output", type=Path, nargs="?",
+                        help="new file on a filesystem that supports hard links (extraction only)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--bcd", action="store_true",
+                      help=f"copy {BCD_PATH} instead of {FALLBACK_PATH}")
+    mode.add_argument("--inspect", action="store_true",
+                      help="report both files' readability, sizes and SHA-256 as JSON; "
+                           "exit 1 if either file is missing or invalid; does not authenticate files")
     args = parser.parse_args(argv)
+    if args.inspect and args.output is not None:
+        parser.error("--inspect does not take an output path")
+    if not args.inspect and args.output is None:
+        parser.error("extraction requires an output path")
     try:
         with open_image(args.volume) as (image, size):
             filesystem = Fat32(image, size)
+            if args.inspect:
+                report = inspect_boot_files(filesystem)
+                print(json.dumps({"files": report}, indent=2))
+                return int(any(item["status"] != "readable" for item in report.values()))
             first, length = filesystem.boot_file(bcd=args.bcd)
             publish_chunks(filesystem.file_chunks(first, length), args.output)
-        source = "EFI/Microsoft/Boot/BCD" if args.bcd else "EFI/BOOT/BOOTX64.EFI"
+        source = BCD_PATH if args.bcd else FALLBACK_PATH
         print(f"Extracted {source} ({length} bytes)")
         return 0
     except (OSError, ValueError) as error:
