@@ -3,11 +3,58 @@
 #include "pwl_graphics.h"
 typedef uint64_t (EFI *query_t)(void *,uint32_t,size_t *,pwl_graphics_info_t **);
 typedef uint64_t (EFI *set_t)(void *,uint32_t);
-typedef uint64_t (EFI *blt_t)(void *,uint32_t *,unsigned,size_t,size_t,size_t,size_t,size_t,size_t,size_t);
+typedef uint64_t (EFI *blt_t)(void *,void *,unsigned,size_t,size_t,size_t,size_t,size_t,size_t,size_t);
 typedef uint64_t (EFI *text_t)(void *,const uint16_t *);
 typedef uint64_t (EFI *cursor_t)(void *,unsigned char);
 typedef uint64_t (EFI *position_t)(void *,size_t,size_t);
 typedef uint64_t (EFI *attribute_t)(void *,size_t);
+static void test_blt_byte_layout(blt_t blt,void *gop,uint32_t *frame,unsigned format)
+{
+    enum { PITCH=648, DELTA=13, X=1, Y=1, W=2, H=2 };
+    _Alignas(uint32_t) unsigned char storage[1+DELTA*3],expected[sizeof(storage)];
+    unsigned char *pixels=storage+1;
+    const unsigned char colors[H][W][4]={
+        {{0x12,0x24,0x36,0xfe},{0x48,0x5a,0x6c,0xfe}},
+        {{0x71,0x82,0x93,0xfe},{0xa4,0xb5,0xc6,0xfe}}
+    };
+    memset(storage,0x5a,sizeof(storage));
+    for (size_t y=0;y<H;y++) for (size_t x=0;x<W;x++)
+        memcpy(pixels+(Y+y)*DELTA+(X+x)*4,colors[y][x],4);
+    memcpy(expected,storage,sizeof(storage));
+    assert(blt(gop,pixels,2,X,Y,11,12,W,H,DELTA)==0);
+    assert(memcmp(storage,expected,sizeof(storage))==0);
+    for (size_t y=0;y<H;y++) for (size_t x=0;x<W;x++) {
+        const unsigned char *c=colors[y][x];
+        uint32_t v=(uint32_t)c[format ? 0 : 2]|((uint32_t)c[1]<<8)|
+            ((uint32_t)c[format ? 2 : 0]<<16);
+        assert(frame[(12+y)*PITCH+11+x]==v);
+    }
+
+    memset(storage,0xa5,sizeof(storage));
+    memset(expected,0xa5,sizeof(expected));
+    for (size_t y=0;y<H;y++) for (size_t x=0;x<W;x++) {
+        unsigned char *p=expected+1+(Y+y)*DELTA+(X+x)*4;
+        memcpy(p,colors[y][x],3);p[3]=0;
+    }
+    assert(blt(gop,pixels,1,11,12,X,Y,W,H,DELTA)==0);
+    assert(memcmp(storage,expected,sizeof(storage))==0);
+
+    /* A whole-buffer transfer may omit Delta, a subrectangle may not. */
+    assert(blt(gop,pixels,1,11,12,0,1,W,H,0)==PWL_EFI_INVALID_PARAMETER);
+    assert(blt(gop,pixels,1,11,12,1,0,W,H,0)==PWL_EFI_INVALID_PARAMETER);
+    assert(memcmp(storage,expected,sizeof(storage))==0);
+    uint32_t before=frame[10*PITCH+9];
+    assert(blt(gop,pixels,2,0,1,9,10,W,H,0)==PWL_EFI_INVALID_PARAMETER);
+    assert(blt(gop,pixels,2,1,0,9,10,W,H,0)==PWL_EFI_INVALID_PARAMETER);
+    assert(frame[10*PITCH+9]==before);
+    assert(blt(gop,pixels,1,11,12,0,0,W,H,0)==0);
+    assert(memcmp(pixels,colors[0][0],3)==0 && pixels[3]==0);
+    assert(memcmp(pixels+12,colors[1][1],3)==0 && pixels[15]==0);
+
+    /* VideoFill reads one unaligned pixel and ignores Delta. */
+    assert(blt(gop,pixels,0,0,0,32,14,1,1,99)==0);
+    assert(frame[14*PITCH+32]==frame[12*PITCH+11]);
+}
 static void run(unsigned format)
 {
     resident_test_image_t t=resident_test_open();
@@ -46,6 +93,7 @@ static void run(unsigned format)
     assert(blt(g->gop,&color,0,0,0,639,0,2,1,0)==PWL_EFI_INVALID_PARAMETER);
     assert(blt(g->gop,buffer,1,0,0,SIZE_MAX,0,2,1,16)==PWL_EFI_INVALID_PARAMETER);
     assert(blt(g->gop,buffer,2,1,0,0,0,2,1,8)==PWL_EFI_INVALID_PARAMETER);
+    test_blt_byte_layout(blt,g->gop,frame,format);
     for (unsigned i=0;i<6;i++) frame[i]=i+1;
     assert(blt(g->gop,NULL,3,0,0,1,0,5,1,0)==0);
     for (unsigned i=1;i<6;i++) assert(frame[i]==i);

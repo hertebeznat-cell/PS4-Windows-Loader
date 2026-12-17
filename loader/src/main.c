@@ -66,7 +66,8 @@ static pwl_status_t inspect_pe(const void *data, size_t size,
     }
 
     pe_offset = read_u32_le(bytes + 0x3c);
-    if ((require_efi_app && pe_offset < 0x40U) ||
+    /* A PE signature cannot overlap the DOS header, including e_lfanew. */
+    if (pe_offset < 0x40U ||
         (size_t)pe_offset > size || size - (size_t)pe_offset < 24U) {
         return PWL_ERR_BAD_IMAGE;
     }

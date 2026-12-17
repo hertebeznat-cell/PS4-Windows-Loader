@@ -57,34 +57,48 @@ uint64_t EFI pwl_resident_gop_set(void *self,uint32_t mode)
     if (mode) return PWL_EFI_UNSUPPORTED;
     clear(g,0);return PWL_EFI_SUCCESS;
 }
-uint64_t EFI pwl_resident_gop_blt(void *self,uint32_t *buffer,unsigned operation,
+/* EFI_GRAPHICS_OUTPUT_BLT_PIXEL is four UINT8 fields (B, G, R, Reserved). */
+static uint32_t read_blt_pixel(const unsigned char *p)
+{ return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16); }
+static void write_blt_pixel(unsigned char *p,uint32_t v)
+{
+    p[0]=(unsigned char)v; p[1]=(unsigned char)(v>>8); p[2]=(unsigned char)(v>>16); p[3]=0;
+}
+uint64_t EFI pwl_resident_gop_blt(void *self,void *buffer,unsigned operation,
     size_t sx,size_t sy,size_t dx,size_t dy,size_t w,size_t h,size_t delta)
 {
     pwl_resident_graphics_t *g=graphics(self,0);
+    unsigned char *pixels=buffer;
     if (!g || operation>3 || !w || !h) return PWL_EFI_INVALID_PARAMETER;
     if ((operation==0 || operation==2 || operation==3) && !video_rect(g,dx,dy,w,h)) return PWL_EFI_INVALID_PARAMETER;
     if ((operation==1 || operation==3) && !video_rect(g,sx,sy,w,h)) return PWL_EFI_INVALID_PARAMETER;
     if (operation!=3 && !buffer) return PWL_EFI_INVALID_PARAMETER;
-    size_t stride=0;
     if (operation==1 || operation==2) {
-        if (w>SIZE_MAX/4) return PWL_EFI_INVALID_PARAMETER;
-        if (!delta) delta=w*4;
         size_t x=operation==1 ? dx : sx,y=operation==1 ? dy : sy;
-        if (delta&3 || x>SIZE_MAX/4 || x*4>delta || w*4>delta-x*4 ||
-            y>SIZE_MAX-h || y+h>SIZE_MAX/delta) return PWL_EFI_INVALID_PARAMETER;
-        size_t bytes=(y+h)*delta;
+        if (w>SIZE_MAX/4 || x>SIZE_MAX/4) return PWL_EFI_INVALID_PARAMETER;
+        if (!delta) {
+            /* Delta zero denotes a tightly packed full BltBuffer. */
+            if (x || y) return PWL_EFI_INVALID_PARAMETER;
+            delta=w*4;
+        }
+        if (x*4>delta || w*4>delta-x*4 || y>SIZE_MAX-(h-1))
+            return PWL_EFI_INVALID_PARAMETER;
+        size_t row_end=x*4+w*4,last_row=y+(h-1);
+        if (last_row>(SIZE_MAX-row_end)/delta) return PWL_EFI_INVALID_PARAMETER;
+        size_t bytes=last_row*delta+row_end;
         if (bytes>UINTPTR_MAX-(uintptr_t)buffer ||
             ((uintptr_t)buffer<g->mode.framebuffer+g->mode.framebuffer_bytes &&
              g->mode.framebuffer<(uintptr_t)buffer+bytes)) return PWL_EFI_INVALID_PARAMETER;
-        stride=delta/4;
     }
     if (operation==0) {
-        uint32_t color=*buffer&0xffffff;
+        uint32_t color=read_blt_pixel(pixels);
         for (size_t y=0;y<h;y++) for (size_t x=0;x<w;x++) write_pixel(g,dx+x,dy+y,color);
     } else if (operation==1) {
-        for (size_t y=0;y<h;y++) for (size_t x=0;x<w;x++) buffer[(dy+y)*stride+dx+x]=read_pixel(g,sx+x,sy+y);
+        for (size_t y=0;y<h;y++) for (size_t x=0;x<w;x++)
+            write_blt_pixel(pixels+(dy+y)*delta+(dx+x)*4,read_pixel(g,sx+x,sy+y));
     } else if (operation==2) {
-        for (size_t y=0;y<h;y++) for (size_t x=0;x<w;x++) write_pixel(g,dx+x,dy+y,buffer[(sy+y)*stride+sx+x]&0xffffff);
+        for (size_t y=0;y<h;y++) for (size_t x=0;x<w;x++)
+            write_pixel(g,dx+x,dy+y,read_blt_pixel(pixels+(sy+y)*delta+(sx+x)*4));
     } else {
         /* Direction preserves overlapping source rectangles, including rows. */
         for (size_t j=0;j<h;j++) {

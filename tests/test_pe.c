@@ -103,6 +103,25 @@ int main(void)
     put16(file + pe + 20, 0x78); /* A directory slot fits in the header. */
     put32(file + optional + 0x6c, 1);
     assert(pwl_pe_inspect_efi_application(file, sizeof(file), &image) == PWL_OK);
+    /* The earliest PE header follows the 64-byte DOS header. */
+    {
+        uint8_t moved[sizeof(file)];
+        const size_t header_bytes = 24U + 0x78U + 40U;
+        memcpy(moved, file, sizeof(moved));
+        memcpy(moved + 0x40, file + pe, header_bytes);
+        put32(moved + 0x3c, 0x40);
+        assert(pwl_pe_inspect(moved, sizeof(moved), &image) == PWL_OK);
+        assert(pwl_pe_inspect_efi_application(moved, sizeof(moved), &image) == PWL_OK);
+
+        /* The 0x08 fixture otherwise contains a complete PE header. */
+        memcpy(moved, file, sizeof(moved));
+        memcpy(moved + 0x08, file + pe, header_bytes);
+        put32(moved + 0x3c, 0x08);
+        assert(pwl_pe_inspect(moved, sizeof(moved), &image) == PWL_ERR_BAD_IMAGE);
+        assert(image.file_data == NULL && image.image_size == 0);
+        assert(pwl_pe_inspect_efi_application(moved, sizeof(moved), &image) ==
+               PWL_ERR_BAD_IMAGE);
+    }
     puts("portable PE and EFI application checks passed");
     return 0;
 }
