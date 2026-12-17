@@ -253,6 +253,16 @@ This copies `EFI/BOOT/BOOTX64.EFI` without mounting the volume, running the
 file, or overwriting an existing destination. Other files and FAT variants
 are not supported by this extractor.
 
+The portable [USB boot keyboard decoder](loader/include/pwl_usb_boot_keyboard.h)
+converts standard eight-byte HID reports into UEFI scan codes/characters using
+a US layout. It is not a USB transport, installed UEFI protocol, or PS4 driver.
+
+```sh
+cc -std=c11 -Wall -Wextra -Wpedantic -Werror -Iloader/include \
+  loader/src/usb_boot_keyboard.c tests/test_usb_boot_keyboard.c -o /tmp/test-usb-boot-keyboard
+/tmp/test-usb-boot-keyboard
+```
+
 For the longer architecture plan, see [Boot Flow](docs/BOOT_FLOW.md). Historical
 payloads live in [`payload/`](payload/); the CI stage selector determines the
 active source rather than the highest stage filename.
