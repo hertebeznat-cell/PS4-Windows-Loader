@@ -1,7 +1,10 @@
+import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -80,6 +83,20 @@ class SmbiosFixturesTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 check_smbios.validate_fixture(MODERN, data)
 
+    def test_reserved_structure_handles(self):
+        for entry in (LEGACY, MODERN):
+            for offset in (2, len(TABLE) - 4):  # Data and End-of-Table headers.
+                with self.subTest(entry=entry[:4], offset=offset):
+                    boundary = TABLE[:offset] + bytes.fromhex("ff fe") + TABLE[offset + 2:]
+                    _, count = check_smbios.validate_fixture(entry, boundary)
+                    self.assertEqual(3, count)
+
+                    for value in (0xFF00, 0xFFFE, 0xFFFF):
+                        table = TABLE[:offset] + value.to_bytes(2, "little") + TABLE[offset + 2:]
+                        with (self.subTest(value=value),
+                              self.assertRaisesRegex(ValueError, "reserved structure handle")):
+                            check_smbios.validate_fixture(entry, table)
+
     def test_local_size_limit(self):
         with patch.object(check_smbios, "MAX_TABLE_BYTES", 16):
             with self.assertRaisesRegex(ValueError, "16-byte fixture limit"):
@@ -109,6 +126,27 @@ class SmbiosFixturesTests(unittest.TestCase):
             self.assertEqual(b"12345", check_smbios._read_regular(fixture, 5))
             with self.assertRaisesRegex(ValueError, "exceeds 4 bytes"):
                 check_smbios._read_regular(fixture, 4)
+
+    def test_nonregular_path_is_not_opened(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(check_smbios.os, "open",
+                              side_effect=AssertionError("nonregular path reached open")) as opener:
+                with self.assertRaisesRegex(ValueError, "expected a regular file"):
+                    check_smbios._read_regular(Path(directory), 5)
+                opener.assert_not_called()
+
+    def test_rechecks_opened_descriptor_and_closes_it_on_rejection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "fixture.bin"
+            fixture.write_bytes(b"abc")
+            nonregular = SimpleNamespace(st_mode=stat.S_IFIFO)
+            with (patch.object(check_smbios.os, "fstat", return_value=nonregular),
+                  patch.object(check_smbios.os, "fdopen") as stream,
+                  patch.object(check_smbios.os, "close", wraps=os.close) as closer):
+                with self.assertRaisesRegex(ValueError, "expected a regular file"):
+                    check_smbios._read_regular(fixture, 5)
+                stream.assert_not_called()
+                closer.assert_called_once()
 
 
 if __name__ == "__main__":

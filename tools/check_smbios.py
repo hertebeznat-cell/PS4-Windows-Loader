@@ -19,6 +19,7 @@ from typing import NamedTuple
 MAX_TABLE_BYTES = 16 * 1024 * 1024  # Local fixture-tool limit, not a format limit.
 END_OF_TABLE = 127
 HEADER_BYTES = 4
+MAX_STRUCTURE_HANDLE = 0xFEFF  # DSP0134 6.1.2, SMBIOS 2.1 and later.
 
 
 class EntryPoint(NamedTuple):
@@ -83,6 +84,8 @@ def validate_fixture(data: bytes, table: bytes) -> tuple[EntryPoint, int]:
         kind, length, handle = struct.unpack_from("<BBH", table, offset)
         if length < HEADER_BYTES or length > len(table) - offset:
             raise ValueError(f"invalid formatted structure length at offset {offset}")
+        if handle > MAX_STRUCTURE_HANDLE:
+            raise ValueError(f"reserved structure handle 0x{handle:04x} at offset {offset}")
         strings_offset = offset + length
         end = table.find(b"\0\0", strings_offset)
         if end < 0:
@@ -111,11 +114,18 @@ def validate_fixture(data: bytes, table: bytes) -> tuple[EntryPoint, int]:
 
 
 def _read_regular(path: Path, limit: int) -> bytes:
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError(f"{path}: expected a regular file")
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags), "rb") as source:
-        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+    fd = os.open(path, flags)
+    try:
+        # The path may have changed between stat and open.
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError(f"{path}: expected a regular file")
-        data = source.read(limit + 1)
+        with os.fdopen(fd, "rb", closefd=False) as source:
+            data = source.read(limit + 1)
+    finally:
+        os.close(fd)
     if len(data) > limit:
         raise ValueError(f"{path}: exceeds {limit} bytes")
     return data
