@@ -243,6 +243,16 @@ does not overwrite existing files or access a physical disk, and does not check
 whether the exported filesystem is bootable. The output filesystem must
 support hard links. This does not implement PS4 storage or device drivers.
 
+To read the fallback x64 EFI boot file from the exported FAT32 volume:
+
+```sh
+python3 -m tools.extract_efi_boot esp.img bootx64.efi
+```
+
+This copies `EFI/BOOT/BOOTX64.EFI` without mounting the volume, running the
+file, or overwriting an existing destination. Other files and FAT variants
+are not supported by this extractor.
+
 For the longer architecture plan, see [Boot Flow](docs/BOOT_FLOW.md). Historical
 payloads live in [`payload/`](payload/); the CI stage selector determines the
 active source rather than the highest stage filename.

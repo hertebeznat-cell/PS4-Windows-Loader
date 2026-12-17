@@ -2,6 +2,7 @@
 """Locate and optionally export an EFI System Partition in a raw GPT image."""
 
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import stat
@@ -83,8 +84,8 @@ def locate_esp(image, image_size, sector_size, index=None):
     return matches[0]
 
 
-def export_esp(image, offset, size, destination):
-    """Copy the selected sector span, publishing it only after a complete copy."""
+def publish_chunks(chunks, destination):
+    """Publish a complete file exclusively; never replace an existing path."""
     if os.path.lexists(destination):
         raise FileExistsError(f"output already exists: {destination}")
     temp_path = None
@@ -93,19 +94,41 @@ def export_esp(image, offset, size, destination):
         with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".esp-",
                                          delete=False) as temp:
             temp_path = Path(temp.name)
-            image.seek(offset)
-            remaining = size
-            while remaining:
-                chunk = image.read(min(COPY_BLOCK, remaining))
-                if not chunk:
-                    raise ValueError("disk image ended while exporting the partition")
+            for chunk in chunks:
                 temp.write(chunk)
-                remaining -= len(chunk)
         # Unlike os.replace(), a filesystem hard link never overwrites a file.
         os.link(temp_path, destination)
     finally:
         if temp_path is not None:
             temp_path.unlink()
+
+
+def export_esp(image, offset, size, destination):
+    """Copy the selected sector span, publishing it only after a complete copy."""
+    def chunks():
+        image.seek(offset)
+        remaining = size
+        while remaining:
+            chunk = image.read(min(COPY_BLOCK, remaining))
+            if not chunk:
+                raise ValueError("disk image ended while exporting the partition")
+            yield chunk
+            remaining -= len(chunk)
+
+    publish_chunks(chunks(), destination)
+
+
+@contextmanager
+def open_image(path):
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError("input must be a regular file, not a physical device")
+    # Use nonblocking open where available so a swapped-in pipe cannot hang.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as image:
+        details = os.fstat(image.fileno())
+        if not stat.S_ISREG(details.st_mode):
+            raise ValueError("input must be a regular file")
+        yield image, details.st_size
 
 
 def main(argv=None):
@@ -116,15 +139,8 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="new file on a filesystem that supports hard links")
     args = parser.parse_args(argv)
     try:
-        if not stat.S_ISREG(args.image.stat().st_mode):
-            raise ValueError("input must be a regular file, not a physical device")
-        # Use nonblocking open where available so a swapped-in pipe cannot hang.
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        with os.fdopen(os.open(args.image, flags), "rb") as image:
-            details = os.fstat(image.fileno())
-            if not stat.S_ISREG(details.st_mode):
-                raise ValueError("input must be a regular file")
-            slot, offset, size = locate_esp(image, details.st_size, args.sector_size,
+        with open_image(args.image) as (image, size):
+            slot, offset, size = locate_esp(image, size, args.sector_size,
                                             args.esp_index)
             if args.output is not None:
                 export_esp(image, offset, size, args.output)
