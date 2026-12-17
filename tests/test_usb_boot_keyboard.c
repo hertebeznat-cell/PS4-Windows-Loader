@@ -57,6 +57,26 @@ static void scans_and_symbols(void) {
     assert(out[4].scan_code == 0 && out[4].unicode_char == 0x60);
 }
 
+static void fixed_keypad_operators(void) {
+    static const uint16_t expected[] = {'/', '*', '-', '+'};
+    uint8_t report[8] = {0, 0, 0x54, 0x55, 0x56, 0x57};
+    size_t i, n, pass;
+
+    for (pass = 0; pass < 2; ++pass) {
+        pwl_usb_boot_keyboard_t state = {0};
+        pwl_usb_boot_key_t out[4];
+        report[0] = pass == 0 ? 0 : 0x02;  /* Left Shift in second pass. */
+        assert(pwl_usb_boot_decode(&state, report, sizeof report, out, 4, &n) == PWL_OK);
+        assert(n == 4);
+        for (i = 0; i < n; ++i) {
+            assert(out[i].scan_code == 0 && out[i].unicode_char == expected[i]);
+            assert(out[i].usb_modifiers == report[0]);
+        }
+        assert(pwl_usb_boot_decode(&state, report, sizeof report, out, 4, &n) == PWL_OK);
+        assert(n == 0); /* Holding the keypad keys must not repeat them. */
+    }
+}
+
 static void malformed_or_short_output_leaves_state_unchanged(void) {
     pwl_usb_boot_keyboard_t state = {0};
     pwl_usb_boot_key_t out[2] = {{0xffff, 0xffff, 0, 0}};
@@ -79,6 +99,7 @@ int main(void) {
     typing();
     caps_lock();
     scans_and_symbols();
+    fixed_keypad_operators();
     malformed_or_short_output_leaves_state_unchanged();
     puts("USB boot keyboard tests passed");
     return 0;

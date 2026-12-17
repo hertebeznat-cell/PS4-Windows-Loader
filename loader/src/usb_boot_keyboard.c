@@ -54,6 +54,11 @@ static int translate(uint8_t usage, uint8_t modifiers, uint8_t caps,
         case 0x50: key->scan_code = 0x04U; break; /* Left */
         case 0x51: key->scan_code = 0x02U; break; /* Down */
         case 0x52: key->scan_code = 0x01U; break; /* Up */
+        /* Fixed keypad operators do not depend on Num Lock or Shift. */
+        case 0x54: key->unicode_char = '/'; break;
+        case 0x55: key->unicode_char = '*'; break;
+        case 0x56: key->unicode_char = '-'; break;
+        case 0x57: key->unicode_char = '+'; break;
         default: break;
         }
     }
