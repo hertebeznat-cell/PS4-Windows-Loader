@@ -49,6 +49,24 @@ def disk_with_backup(sector=512):
     return image
 
 
+def disk_with_compact_entry_arrays(sector, shifted=None):
+    """Declare one 128-byte entry and reserve space separately in each copy."""
+    image = disk_with_backup(sector)
+    backup_header, backup_table = backup_offsets(sector)
+    entry = image[2 * sector:2 * sector + 128]
+    for label, header, table in (("primary", sector, 2 * sector),
+                                 ("backup", backup_header, backup_table)):
+        image[table:table + 16384] = bytes(16384)
+        if label == shifted:
+            limit = (34 * sector if label == "primary" else backup_header)
+            table = limit - 16384 + sector
+        image[table:table + len(entry)] = entry
+        struct.pack_into("<QIII", image, header + 72, table // sector, 1, len(entry),
+                         zlib.crc32(entry))
+        refresh_header_crc(image, header)
+    return image
+
+
 class EspTests(unittest.TestCase):
     def locate(self, image, sector=512, index=None, *, verify_backup=False):
         return export_esp.locate_esp(io.BytesIO(image), len(image), sector, index,
@@ -108,6 +126,22 @@ class EspTests(unittest.TestCase):
                 image = disk_with_backup(sector)
                 self.assertEqual(self.locate(image, sector, verify_backup=True),
                                  (1, 40 * sector, 4 * sector))
+
+    def test_small_arrays_are_allowed_if_both_have_reserved_space(self):
+        for sector in (512, 4096):
+            with self.subTest(sector=sector):
+                image = disk_with_compact_entry_arrays(sector)
+                self.assertEqual(self.locate(image, sector, verify_backup=True),
+                                 (1, 40 * sector, 4 * sector))
+
+    def test_strict_check_requires_16_kib_at_each_array(self):
+        for sector in (512, 4096):
+            for label in ("primary", "backup"):
+                with self.subTest(sector=sector, label=label):
+                    image = disk_with_compact_entry_arrays(sector, shifted=label)
+                    self.assertEqual(self.locate(image, sector), (1, 40 * sector, 4 * sector))
+                    with self.assertRaisesRegex(ValueError, f"{label} GPT has less than 16 KiB"):
+                        self.locate(image, sector, verify_backup=True)
 
     def test_backup_is_optional(self):
         image = disk()

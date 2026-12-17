@@ -16,6 +16,7 @@ import zlib
 GPT_HEADER = struct.Struct("<8sIIIIQQQQ16sQIII")
 ESP_GUID = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
 UNUSED_GUID = bytes(16)
+MIN_TABLE_RESERVATION = 16 * 1024
 MAX_TABLE_BYTES = 16 * 1024 * 1024
 COPY_BLOCK = 1024 * 1024
 
@@ -28,7 +29,7 @@ def read_exact(image, offset, length):
     return data
 
 
-def _read_gpt(image, sector_size, sectors, *, backup):
+def _read_gpt(image, sector_size, sectors, *, backup, require_reservation):
     """Read one bounded GPT header and table (UEFI 2.11, section 5.3)."""
     label = "backup" if backup else "primary"
     last_lba = sectors - 1
@@ -53,12 +54,12 @@ def _read_gpt(image, sector_size, sectors, *, backup):
             or table_size > MAX_TABLE_BYTES):
         raise ValueError(f"invalid or unsupported {label} GPT entry table size")
     table_sectors = (table_size + sector_size - 1) // sector_size
-    if backup:
-        table_in_range = last_usable < table_lba and table_lba + table_sectors <= last_lba
-    else:
-        table_in_range = table_lba >= 2 and table_lba + table_sectors <= first_usable
-    if not table_in_range:
+    first_table_lba, table_limit = (last_usable + 1, last_lba) if backup else (2, first_usable)
+    if table_lba < first_table_lba or table_lba + table_sectors > table_limit:
         raise ValueError(f"{label} GPT entry table overlaps usable sectors or metadata")
+    # UEFI 2.11 §5.3.1 requires reserved space, not a 16 KiB declared array.
+    if require_reservation and (table_limit - table_lba) * sector_size < MIN_TABLE_RESERVATION:
+        raise ValueError(f"{label} GPT has less than 16 KiB reserved for its entry table")
     table = read_exact(image, table_lba * sector_size, table_size)
     if zlib.crc32(table) != table_crc:
         raise ValueError(f"{label} GPT entry table CRC mismatch")
@@ -74,10 +75,12 @@ def locate_esp(image, image_size, sector_size, index=None, *, verify_backup=Fals
     if sectors < 6 or remainder:
         raise ValueError("disk image is not a whole number of logical sectors")
 
-    geometry, table = _read_gpt(image, sector_size, sectors, backup=False)
+    geometry, table = _read_gpt(image, sector_size, sectors, backup=False,
+                                require_reservation=verify_backup)
     _, first_usable, last_usable, _, entry_size = geometry
     if verify_backup:
-        backup_geometry, backup_table = _read_gpt(image, sector_size, sectors, backup=True)
+        backup_geometry, backup_table = _read_gpt(image, sector_size, sectors, backup=True,
+                                                  require_reservation=True)
         if backup_geometry != geometry:
             raise ValueError("primary and backup GPT headers disagree")
         # CRC checks detect corruption within each copy, not two different,
