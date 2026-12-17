@@ -48,6 +48,35 @@ def write_image(path, chain_tail=EOC, missing=False, active=False):
             stream.write(data)
 
 
+BCD_BYTES = b"example BCD file contents"
+# VFAT single-slot encoding of "MiCrOsOfT" bound to "MICROS~7   " (sum 0x99).
+MICROSOFT_LFN = bytes.fromhex(
+    "41 4d00 6900 4300 7200 4f00 0f 00 99 7300 4f00 6600 5400 0000 ffff 0000 ffff ffff"
+)
+
+
+def add_bcd(volume, lfn=MICROSOFT_LFN, alias=b"MICROS~7   ", extra=b""):
+    """Put the LFN and its associated entry in different directory clusters."""
+    with volume.open("r+b") as image:
+        def put(cluster, data, offset=0):
+            image.seek((DATA + cluster - 2) * SECTOR + offset)
+            image.write(data)
+
+        def link(cluster, tail):
+            image.seek(RESERVED * SECTOR + cluster * 4)
+            image.write(struct.pack("<I", tail))
+
+        for cluster in (10, 11, 12, 13):
+            link(cluster, EOC)
+        link(3, 10)
+        deleted = b"\xe5" + bytes(31)
+        put(3, deleted * 14 + (lfn or deleted), 32)  # preserve the fallback BOOT entry
+        put(10, extra + directory_entry(alias, 11, 0x10))
+        put(11, directory_entry(b"BOOT       ", 12, 0x10))
+        put(12, directory_entry(b"BCD        ", 13, 0x20, len(BCD_BYTES)))
+        put(13, BCD_BYTES)
+
+
 class FatExtractTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -58,6 +87,36 @@ class FatExtractTests(unittest.TestCase):
 
     def test_fragmented_file_extracts_exact_bytes(self):
         write_image(self.volume)
+        self.assertEqual(extract_efi_boot.main(self.argv), 0)
+        self.assertEqual(self.output.read_bytes(), PAYLOAD)
+
+    def test_bcd_with_verified_long_name_across_cluster_boundary(self):
+        write_image(self.volume)
+        add_bcd(self.volume)
+        self.assertEqual(extract_efi_boot.main(["--bcd", *self.argv]), 0)
+        self.assertEqual(self.output.read_bytes(), BCD_BYTES)
+
+    def test_bcd_does_not_guess_short_alias(self):
+        write_image(self.volume)
+        add_bcd(self.volume, lfn=None, alias=b"MICROS~1   ")
+        self.assertEqual(extract_efi_boot.main(["--bcd", *self.argv]), 1)
+        self.assertFalse(self.output.exists())
+
+    def test_bcd_ignores_lfn_for_different_short_alias(self):
+        write_image(self.volume)
+        add_bcd(self.volume, alias=b"MICROS~1   ")
+        self.assertEqual(extract_efi_boot.main(["--bcd", *self.argv]), 1)
+        self.assertFalse(self.output.exists())
+
+    def test_bcd_requires_adjacent_long_name(self):
+        write_image(self.volume)
+        add_bcd(self.volume, extra=directory_entry(b"OTHER      ", 11, 0x10))
+        self.assertEqual(extract_efi_boot.main(["--bcd", *self.argv]), 1)
+        self.assertFalse(self.output.exists())
+
+    def test_bcd_selection_does_not_change_default(self):
+        write_image(self.volume)
+        add_bcd(self.volume)
         self.assertEqual(extract_efi_boot.main(self.argv), 0)
         self.assertEqual(self.output.read_bytes(), PAYLOAD)
 
