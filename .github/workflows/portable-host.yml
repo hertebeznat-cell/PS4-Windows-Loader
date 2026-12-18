@@ -21,7 +21,9 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /loader/include/pwl.h
+            /loader/include/pwl_efi_archive_volume.h
             /loader/include/pwl_efi_tables.h
+            /loader/include/pwl_efi_volume_info.h
             /loader/include/pwl_files.h
             /loader/include/pwl_firmware.h
             /loader/include/pwl_framebuffer.h
@@ -34,7 +36,10 @@ jobs:
             /loader/include/pwl_usb_boot_keyboard.h
             /loader/include/pwl_usb_boot_mouse.h
             /loader/src/console_font.h
+            /loader/src/firmware_files.c
             /loader/src/main.c
+            /loader/src/pwl_efi_archive_volume.c
+            /loader/src/pwl_efi_volume_info.c
             /loader/src/pwl_framebuffer.c
             /loader/src/pwl_uefi_device_path.c
             /loader/src/resident_graphics.c
@@ -42,6 +47,8 @@ jobs:
             /loader/src/usb_boot_mouse.c
             /tests/test_check_acpi_tables.py
             /tests/test_check_smbios.py
+            /tests/test_efi_archive_volume.c
+            /tests/test_efi_volume_info.c
             /tests/test_export_esp.py
             /tests/test_extract_efi_boot.py
             /tests/test_gop_memory_host.c
@@ -83,6 +90,23 @@ jobs:
             loader/src/resident_graphics.c tests/test_gop_memory_host.c \
             -o "$RUNNER_TEMP/pwl-gop-memory-test"
           "$RUNNER_TEMP/pwl-gop-memory-test"
+
+      - name: Check read-only EFI volume info with synthetic metadata
+        shell: bash
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Iloader/include \
+            loader/src/pwl_efi_volume_info.c tests/test_efi_volume_info.c \
+            -o "$RUNNER_TEMP/pwl-efi-volume-info-test"
+          "$RUNNER_TEMP/pwl-efi-volume-info-test"
+
+      - name: Check read-only EFI archive volume in host memory only
+        shell: bash
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Iloader/include \
+            loader/src/pwl_efi_archive_volume.c loader/src/firmware_files.c \
+            loader/src/pwl_efi_volume_info.c tests/test_efi_archive_volume.c \
+            -o "$RUNNER_TEMP/pwl-efi-archive-volume-test"
+          "$RUNNER_TEMP/pwl-efi-archive-volume-test"
 
       - name: Test proposed ranges on synthetic maps and a sparse GPT fixture
         shell: bash
